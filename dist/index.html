@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>No Internet — Funkhaus Run</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #1a1a2e;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  font-family: 'Courier New', monospace;
+  color: #e0e0e0;
+  overflow: hidden;
+}
+#header {
+  text-align: center;
+  margin-bottom: 20px;
+}
+#header h1 {
+  font-size: 1.4rem;
+  color: #ff6b6b;
+  text-transform: uppercase;
+  letter-spacing: 3px;
+  text-shadow: 0 0 10px rgba(255,107,107,0.5);
+}
+#header p {
+  font-size: 0.8rem;
+  color: #666;
+  margin-top: 5px;
+}
+#game-container {
+  position: relative;
+  border: 2px solid #333;
+  border-radius: 4px;
+  background: #0f0f1a;
+  box-shadow: 0 0 30px rgba(255,107,107,0.1);
+}
+canvas {
+  display: block;
+}
+#score-display {
+  position: absolute;
+  top: 10px;
+  right: 15px;
+  font-size: 1.2rem;
+  color: #4ecdc4;
+  font-weight: bold;
+  text-shadow: 0 0 5px rgba(78,205,196,0.5);
+}
+#hi-score {
+  position: absolute;
+  top: 10px;
+  right: 120px;
+  font-size: 0.9rem;
+  color: #666;
+}
+#instructions {
+  margin-top: 15px;
+  font-size: 0.75rem;
+  color: #555;
+  text-align: center;
+}
+#game-over-overlay {
+  display: none;
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: rgba(15,15,26,0.85);
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+}
+#game-over-overlay.show {
+  display: flex;
+}
+#game-over-overlay h2 {
+  font-size: 1.8rem;
+  color: #ff6b6b;
+  margin-bottom: 10px;
+}
+#game-over-overlay p {
+  color: #888;
+  font-size: 0.9rem;
+  margin-bottom: 20px;
+}
+#restart-btn {
+  background: none;
+  border: 2px solid #4ecdc4;
+  color: #4ecdc4;
+  padding: 10px 30px;
+  font-family: 'Courier New', monospace;
+  font-size: 1rem;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: all 0.2s;
+}
+#restart-btn:hover {
+  background: #4ecdc4;
+  color: #0f0f1a;
+}
+#wifi-icon {
+  position: absolute;
+  top: 12px;
+  left: 15px;
+  font-size: 1.1rem;
+  animation: blink 1.5s infinite;
+}
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+</style>
+</head>
+<body>
+
+<div id="header">
+  <h1>⚡ Funkhaus Run ⚡</h1>
+  <p>ERR_INTERNET_DISCONNECTED — Web3 Summit 2026</p>
+</div>
+
+<div id="game-container">
+  <span id="wifi-icon">📡❌</span>
+  <div id="hi-score">HI <span id="hi-val">00000</span></div>
+  <div id="score-display"><span id="score-val">00000</span></div>
+  <canvas id="game"></canvas>
+  <div id="game-over-overlay">
+    <h2>CONNECTION LOST</h2>
+    <p>Your transaction was not pushed.</p>
+    <button id="restart-btn">↻ RETRY</button>
+  </div>
+</div>
+
+<div id="instructions">
+  SPACE / TAP to jump &nbsp;|&nbsp; DOWN / SWIPE DOWN to duck &nbsp;|&nbsp; Avoid the Funkhaus obstacles
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// Responsive canvas
+const W = Math.min(800, window.innerWidth - 40);
+const H = 250;
+canvas.width = W;
+canvas.height = H;
+document.getElementById('game-container').style.width = W + 'px';
+
+// Game state
+let gameRunning = false;
+let gameOver = false;
+let score = 0;
+let hiScore = parseInt(localStorage.getItem('funkhaus-hi') || '0');
+let speed = 6;
+let frame = 0;
+let groundY = H - 40;
+
+// Player
+const player = {
+  x: 60,
+  y: groundY,
+  w: 30,
+  h: 50,
+  vy: 0,
+  jumping: false,
+  ducking: false,
+  duckH: 28,
+  jumpForce: -14,
+  gravity: 0.7,
+  legFrame: 0,
+};
+
+// Obstacles
+let obstacles = [];
+let nextObstacleIn = 80;
+
+// Particles (ground dust)
+let particles = [];
+
+// Clouds / background elements
+let bgElements = [];
+for (let i = 0; i < 5; i++) {
+  bgElements.push({
+    x: Math.random() * W,
+    y: 30 + Math.random() * 60,
+    speed: 0.5 + Math.random() * 1,
+    type: Math.random() > 0.5 ? 'cloud' : 'signal'
+  });
+}
+
+// Ground tiles
+let groundOffset = 0;
+
+function drawGround() {
+  ctx.strokeStyle = '#333';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, groundY + 2);
+  ctx.lineTo(W, groundY + 2);
+  ctx.stroke();
+
+  // Ground texture
+  ctx.fillStyle = '#222';
+  for (let x = -groundOffset % 20; x < W; x += 20) {
+    if (Math.random() > 0.7) {
+      ctx.fillRect(x, groundY + 5 + Math.random() * 10, 2, 1);
+    }
+  }
+}
+
+function drawPlayer() {
+  const h = player.ducking ? player.duckH : player.h;
+  const y = player.ducking ? groundY - player.duckH : player.y - player.h;
+
+  // Body (developer with laptop bag silhouette)
+  ctx.fillStyle = '#e0e0e0';
+  
+  // Head
+  ctx.fillRect(player.x + 8, y, 14, 14);
+  
+  // Eye
+  ctx.fillStyle = '#ff6b6b';
+  ctx.fillRect(player.x + 17, y + 4, 3, 3);
+  
+  // Body
+  ctx.fillStyle = '#e0e0e0';
+  if (player.ducking) {
+    // Ducking pose - horizontal
+    ctx.fillRect(player.x, y + 14, 30, 14);
+    // Laptop on back
+    ctx.fillStyle = '#4ecdc4';
+    ctx.fillRect(player.x + 5, y + 12, 10, 3);
+  } else {
+    // Standing/running
+    ctx.fillRect(player.x + 6, y + 14, 18, 22);
+    
+    // Laptop bag
+    ctx.fillStyle = '#4ecdc4';
+    ctx.fillRect(player.x + 4, y + 16, 5, 12);
+    
+    // Legs (animated)
+    ctx.fillStyle = '#e0e0e0';
+    const legAnim = Math.sin(player.legFrame * 0.3);
+    if (!player.jumping) {
+      ctx.fillRect(player.x + 8 + legAnim * 4, y + 36, 5, 14);
+      ctx.fillRect(player.x + 17 - legAnim * 4, y + 36, 5, 14);
+    } else {
+      // Tucked legs in air
+      ctx.fillRect(player.x + 8, y + 36, 5, 8);
+      ctx.fillRect(player.x + 17, y + 36, 5, 8);
+    }
+  }
+}
+
+function createObstacle() {
+  const types = ['router', 'pillar', 'buffer', 'pillar_tall', 'router_stack'];
+  const type = types[Math.floor(Math.random() * types.length)];
+  
+  let obs = { x: W + 20, type, passed: false };
+  
+  switch(type) {
+    case 'router':
+      obs.w = 35; obs.h = 30; obs.y = groundY - 30;
+      break;
+    case 'router_stack':
+      obs.w = 35; obs.h = 50; obs.y = groundY - 50;
+      break;
+    case 'pillar':
+      obs.w = 25; obs.h = 45; obs.y = groundY - 45;
+      break;
+    case 'pillar_tall':
+      obs.w = 20; obs.h = 65; obs.y = groundY - 65;
+      break;
+    case 'buffer':
+      obs.w = 30; obs.h = 30; obs.y = groundY - 55; // floating
+      obs.floating = true;
+      obs.angle = 0;
+      break;
+  }
+  
+  obstacles.push(obs);
+}
+
+function drawObstacle(obs) {
+  switch(obs.type) {
+    case 'router':
+    case 'router_stack':
+      drawRouter(obs);
+      break;
+    case 'pillar':
+    case 'pillar_tall':
+      drawPillar(obs);
+      break;
+    case 'buffer':
+      drawBuffer(obs);
+      break;
+  }
+}
+
+function drawRouter(obs) {
+  // Dead router box
+  ctx.fillStyle = '#2d2d44';
+  ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
+  ctx.strokeStyle = '#444';
+  ctx.strokeRect(obs.x, obs.y, obs.w, obs.h);
+  
+  // Antennas
+  ctx.strokeStyle = '#555';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(obs.x + 8, obs.y);
+  ctx.lineTo(obs.x + 5, obs.y - 12);
+  ctx.moveTo(obs.x + obs.w - 8, obs.y);
+  ctx.lineTo(obs.x + obs.w - 5, obs.y - 12);
+  ctx.stroke();
+  ctx.lineWidth = 1;
+  
+  // Dead LED (red)
+  ctx.fillStyle = '#ff3333';
+  ctx.fillRect(obs.x + 5, obs.y + obs.h - 8, 4, 4);
+  
+  // X mark
+  ctx.strokeStyle = '#ff6b6b';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(obs.x + 12, obs.y + 8);
+  ctx.lineTo(obs.x + obs.w - 12, obs.y + obs.h - 12);
+  ctx.moveTo(obs.x + obs.w - 12, obs.y + 8);
+  ctx.lineTo(obs.x + 12, obs.y + obs.h - 12);
+  ctx.stroke();
+  ctx.lineWidth = 1;
+  
+  if (obs.type === 'router_stack') {
+    // Second router on top
+    ctx.fillStyle = '#2a2a3e';
+    ctx.fillRect(obs.x + 3, obs.y - 5, obs.w - 6, 8);
+  }
+}
+
+function drawPillar(obs) {
+  // Brutalist concrete Funkhaus pillar
+  const gradient = ctx.createLinearGradient(obs.x, obs.y, obs.x + obs.w, obs.y);
+  gradient.addColorStop(0, '#3a3a4a');
+  gradient.addColorStop(0.5, '#4a4a5a');
+  gradient.addColorStop(1, '#2a2a3a');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
+  
+  // Concrete texture lines
+  ctx.strokeStyle = '#555';
+  ctx.lineWidth = 0.5;
+  for (let i = 0; i < obs.h; i += 8) {
+    ctx.beginPath();
+    ctx.moveTo(obs.x, obs.y + i);
+    ctx.lineTo(obs.x + obs.w, obs.y + i);
+    ctx.stroke();
+  }
+  
+  // Vertical crack
+  ctx.strokeStyle = '#222';
+  ctx.beginPath();
+  ctx.moveTo(obs.x + obs.w/2 + 2, obs.y);
+  ctx.lineTo(obs.x + obs.w/2 - 1, obs.y + obs.h * 0.4);
+  ctx.lineTo(obs.x + obs.w/2 + 3, obs.y + obs.h * 0.7);
+  ctx.stroke();
+  ctx.lineWidth = 1;
+}
+
+function drawBuffer(obs) {
+  // Buffering spinner
+  obs.angle = (obs.angle || 0) + 0.15;
+  const cx = obs.x + obs.w/2;
+  const cy = obs.y + obs.h/2;
+  const r = 12;
+  
+  ctx.strokeStyle = '#666';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.stroke();
+  
+  // Spinning arc
+  ctx.strokeStyle = '#ff6b6b';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, obs.angle, obs.angle + Math.PI * 0.7);
+  ctx.stroke();
+  ctx.lineWidth = 1;
+  
+  // Percentage text
+  ctx.fillStyle = '#888';
+  ctx.font = '8px Courier New';
+  ctx.textAlign = 'center';
+  ctx.fillText('...', cx, cy + 22);
+  ctx.textAlign = 'left';
+}
+
+function drawBackground() {
+  // Dark gradient sky
+  bgElements.forEach(el => {
+    el.x -= el.speed;
+    if (el.x < -50) el.x = W + 50;
+    
+    if (el.type === 'cloud') {
+      ctx.fillStyle = 'rgba(40,40,60,0.5)';
+      ctx.fillRect(el.x, el.y, 40, 10);
+      ctx.fillRect(el.x + 10, el.y - 5, 25, 8);
+    } else {
+      // Weak signal bars
+      ctx.fillStyle = 'rgba(100,100,120,0.3)';
+      for (let i = 0; i < 4; i++) {
+        const barH = 4 + i * 3;
+        ctx.fillRect(el.x + i * 5, el.y + 15 - barH, 3, barH);
+      }
+      // Cross it out
+      ctx.strokeStyle = 'rgba(255,80,80,0.3)';
+      ctx.beginPath();
+      ctx.moveTo(el.x - 2, el.y + 16);
+      ctx.lineTo(el.x + 22, el.y - 2);
+      ctx.stroke();
+    }
+  });
+}
+
+function drawHUD() {
+  const scoreStr = String(Math.floor(score)).padStart(5, '0');
+  document.getElementById('score-val').textContent = scoreStr;
+  document.getElementById('hi-val').textContent = String(hiScore).padStart(5, '0');
+}
+
+function spawnDust() {
+  if (!player.jumping && frame % 4 === 0) {
+    particles.push({
+      x: player.x,
+      y: groundY,
+      vx: -Math.random() * 2 - 1,
+      vy: -Math.random() * 2,
+      life: 15 + Math.random() * 10,
+      maxLife: 25,
+    });
+  }
+}
+
+function updateParticles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.1;
+    p.life--;
+    if (p.life <= 0) {
+      particles.splice(i, 1);
+    }
+  }
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    const alpha = p.life / p.maxLife;
+    ctx.fillStyle = `rgba(150,150,170,${alpha * 0.6})`;
+    ctx.fillRect(p.x, p.y, 2, 2);
+  });
+}
+
+function checkCollision() {
+  const ph = player.ducking ? player.duckH : player.h;
+  const py = player.ducking ? groundY - player.duckH : player.y - player.h;
+  const px = player.x;
+  const pw = player.w;
+  
+  for (const obs of obstacles) {
+    // Simple AABB with some forgiveness
+    const margin = 5;
+    if (
+      px + pw - margin > obs.x + margin &&
+      px + margin < obs.x + obs.w - margin &&
+      py + ph - margin > obs.y + margin &&
+      py + margin < obs.y + obs.h - margin
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function gameLoop() {
+  if (!gameRunning) return;
+  
+  ctx.clearRect(0, 0, W, H);
+  
+  frame++;
+  score += 0.15;
+  
+  // Increase speed over time
+  if (frame % 500 === 0 && speed < 14) {
+    speed += 0.5;
+  }
+  
+  // Flash score at milestones
+  if (Math.floor(score) % 100 === 0 && Math.floor(score) > 0 && frame % 60 < 2) {
+    document.getElementById('score-display').style.color = '#fff';
+    setTimeout(() => {
+      document.getElementById('score-display').style.color = '#4ecdc4';
+    }, 200);
+  }
+  
+  // Update player
+  if (player.jumping) {
+    player.vy += player.gravity;
+    player.y += player.vy;
+    if (player.y >= groundY) {
+      player.y = groundY;
+      player.jumping = false;
+      player.vy = 0;
+    }
+  }
+  player.legFrame++;
+  
+  // Update obstacles
+  groundOffset += speed;
+  nextObstacleIn--;
+  
+  if (nextObstacleIn <= 0) {
+    createObstacle();
+    nextObstacleIn = 50 + Math.random() * 60 - Math.min(speed * 2, 20);
+  }
+  
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    obstacles[i].x -= speed;
+    if (obstacles[i].x < -50) {
+      obstacles.splice(i, 1);
+    }
+  }
+  
+  // Particles
+  spawnDust();
+  updateParticles();
+  
+  // Draw everything
+  drawBackground();
+  drawGround();
+  drawParticles();
+  obstacles.forEach(drawObstacle);
+  drawPlayer();
+  drawHUD();
+  
+  // Check collision
+  if (checkCollision()) {
+    endGame();
+    return;
+  }
+  
+  requestAnimationFrame(gameLoop);
+}
+
+function startGame() {
+  gameRunning = true;
+  gameOver = false;
+  score = 0;
+  speed = 6;
+  frame = 0;
+  obstacles = [];
+  particles = [];
+  nextObstacleIn = 80;
+  player.y = groundY;
+  player.vy = 0;
+  player.jumping = false;
+  player.ducking = false;
+  
+  document.getElementById('game-over-overlay').classList.remove('show');
+  gameLoop();
+}
+
+function endGame() {
+  gameRunning = false;
+  gameOver = true;
+  
+  if (Math.floor(score) > hiScore) {
+    hiScore = Math.floor(score);
+    localStorage.setItem('funkhaus-hi', hiScore);
+  }
+  
+  // Screen shake effect
+  const container = document.getElementById('game-container');
+  container.style.transform = 'translateX(5px)';
+  setTimeout(() => container.style.transform = 'translateX(-5px)', 50);
+  setTimeout(() => container.style.transform = 'translateX(3px)', 100);
+  setTimeout(() => container.style.transform = 'translateX(0)', 150);
+  
+  document.getElementById('game-over-overlay').classList.add('show');
+}
+
+function jump() {
+  if (!player.jumping) {
+    player.jumping = true;
+    player.vy = player.jumpForce;
+    player.ducking = false;
+  }
+}
+
+function duck(state) {
+  if (!player.jumping) {
+    player.ducking = state;
+  }
+}
+
+// Input handling
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' || e.code === 'ArrowUp') {
+    e.preventDefault();
+    if (!gameRunning && !gameOver) startGame();
+    else if (gameOver) startGame();
+    else jump();
+  }
+  if (e.code === 'ArrowDown') {
+    e.preventDefault();
+    if (gameRunning) duck(true);
+  }
+});
+
+document.addEventListener('keyup', (e) => {
+  if (e.code === 'ArrowDown') {
+    duck(false);
+  }
+});
+
+// Touch support
+let touchStartY = 0;
+canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  touchStartY = e.touches[0].clientY;
+  if (!gameRunning && !gameOver) startGame();
+  else if (gameOver) startGame();
+  else jump();
+});
+
+canvas.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  const touchY = e.touches[0].clientY;
+  if (touchY - touchStartY > 30) {
+    duck(true);
+  }
+});
+
+canvas.addEventListener('touchend', (e) => {
+  e.preventDefault();
+  duck(false);
+});
+
+document.getElementById('restart-btn').addEventListener('click', startGame);
+
+// Initial draw
+ctx.clearRect(0, 0, W, H);
+drawGround();
+drawBackground();
+drawPlayer();
+ctx.fillStyle = '#4ecdc4';
+ctx.font = '16px Courier New';
+ctx.textAlign = 'center';
+ctx.fillText('PRESS SPACE OR TAP TO START', W/2, H/2 - 20);
+ctx.fillStyle = '#666';
+ctx.font = '11px Courier New';
+ctx.fillText('"Trying to push tx from Funkhaus main hall..."', W/2, H/2 + 10);
+ctx.textAlign = 'left';
+
+// Update hi score display
+document.getElementById('hi-val').textContent = String(hiScore).padStart(5, '0');
+</script>
+</body>
+</html>
